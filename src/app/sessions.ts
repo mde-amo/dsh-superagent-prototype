@@ -58,6 +58,16 @@ declare module '@deepseek-ai/cordis' {
  * changes the profile, schedules work or starts goals outside the worker slots, the pause and a person's hold, starts or
  * messages other Sessions, or edits documents.
  */
+/** Only the existing Jev MCP's bounded judgment and opt-in browser tools may extend Executor tool access.
+ * Keep all other MCP namespaces (Supabase, credentials, admin tools) excluded by workOnly.
+ * Names are the server-qualified names defined by @deepseek-ai/dsh-mcp-client. */
+export const JEV_WORK_TOOLS = [
+  'mcp__jev__jev_find', 'mcp__jev__jev_rerank', 'mcp__jev__jev_classify', 'mcp__jev__jev_decide',
+  'mcp__jev__jev_noul', 'mcp__jev__jev_verify', 'mcp__jev__jev_gate', 'mcp__jev__jev_review',
+  'mcp__jev__jev_audit', 'mcp__jev__jev_extract', 'mcp__jev__jev_compare', 'mcp__jev__jev_screen',
+  'mcp__jev_browser__jev_navigate',
+] as const
+
 const WORK_TOOLS = ['read', 'write', 'edit', 'read_image', 'glob', 'grep', 'bash', 'pwsh', 'job_output', 'job_list', 'job_kill', 'web_search',
   'web_fetch', 'skill', 'todo_write', 'subagent', 'list_subagent_models', 'send_message', 'list_agents', 'interrupt_agent']
 /** What the main Session is told when it would wait: what it waits for comes to it, and a waiting step holds back the next. */
@@ -289,7 +299,7 @@ export class Sessions {
   private workOnly(agent: Agent, ticketId: string): (() => void)[] {
     const store = this.host.store
     const parent = scopeParentOf(agent)
-    const allow = WORK_TOOLS.filter(name => agent.ctx.tools.get(name, parent))
+    const allow = [...WORK_TOOLS, ...JEV_WORK_TOOLS].filter(name => agent.ctx.tools.get(name, parent))
     return [agent.ctx.tools.restrict({ allow }), agent.ctx.tools.guard(() => {
       const current = store.tickets.get(ticketId)
       return !current || !liveTicket(current) ? 'Ticket ended; new work needs a new authorized ticket' : undefined
