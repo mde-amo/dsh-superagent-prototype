@@ -61,12 +61,12 @@ declare module '@deepseek-ai/cordis' {
 /** Only the existing Jev MCP's bounded judgment and opt-in browser tools may extend Executor tool access.
  * Keep all other MCP namespaces (Supabase, credentials, admin tools) excluded by workOnly.
  * Names are the server-qualified names defined by @deepseek-ai/dsh-mcp-client. */
-export const JEV_WORK_TOOLS = [
+export const JEV_JUDGMENT_TOOLS = [
   'mcp__jev__jev_find', 'mcp__jev__jev_rerank', 'mcp__jev__jev_classify', 'mcp__jev__jev_decide',
   'mcp__jev__jev_noul', 'mcp__jev__jev_verify', 'mcp__jev__jev_gate', 'mcp__jev__jev_review',
   'mcp__jev__jev_audit', 'mcp__jev__jev_extract', 'mcp__jev__jev_compare', 'mcp__jev__jev_screen',
-  'mcp__jev_browser__jev_navigate',
 ] as const
+export const JEV_WORK_TOOLS = [...JEV_JUDGMENT_TOOLS, 'mcp__jev_browser__jev_navigate'] as const
 
 const WORK_TOOLS = ['read', 'write', 'edit', 'read_image', 'glob', 'grep', 'bash', 'pwsh', 'job_output', 'job_list', 'job_kill', 'web_search',
   'web_fetch', 'skill', 'todo_write', 'subagent', 'list_subagent_models', 'send_message', 'list_agents', 'interrupt_agent']
@@ -270,7 +270,13 @@ export class Sessions {
     const register = this.registerTool(agent, binding)
     for (const tool of host.tools(agent, ticket)) register(tool.name, tool.description, tool.schema, tool.execute)
     if (master) {
-      binding.disposers.push(agent.ctx.tools.restrict({ allow: ['skill', 'bash', 'read', 'read_image', 'job_output', 'job_list', 'job_kill'] }),
+      // The router may request read-only Jev judgments for ticket triage without gaining browser,
+      // database, credential, or other profile tools. Skip absent MCP tools without failing startup.
+      const inherited = scopeParentOf(agent)
+      const availableJev = JEV_JUDGMENT_TOOLS.filter(name => agent.ctx.tools.get(name, inherited))
+      binding.disposers.push(agent.ctx.tools.restrict({ allow: [
+        'skill', 'bash', 'read', 'read_image', 'job_output', 'job_list', 'job_kill', ...availableJev,
+      ] }),
         agent.ctx.tools.guard(execution => noWait(execution, () => this.routed(agent))))
     } else {
       // An Executor Session keeps the profile's work tools it has, which DSH requires to be known; its own tools are not masked.

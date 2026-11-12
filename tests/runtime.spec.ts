@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from 'v
 import type { UserMessage } from '@deepseek-ai/dsh-llm'
 import { renderPrompt } from '@deepseek-ai/dsh-system-prompt'
 import { Runtime } from '../src/app/runtime.ts'
-import { JEV_WORK_TOOLS } from '../src/app/sessions.ts'
+import { JEV_JUDGMENT_TOOLS, JEV_WORK_TOOLS } from '../src/app/sessions.ts'
 import { jobRegistry } from './fixtures/host.ts'
 import { evalsHealth } from '../src/app/views/overview.ts'
 import { mandateInstructions } from '../src/executor/dsh.ts'
@@ -1562,7 +1562,9 @@ it('refuses an ended ticket\'s worker its tools, and restricts the main Session 
   expect(guards.get(sessionId)!()).toBeUndefined()
   runtime.engine.stopTicket(ticket.id)
   expect(guards.get(sessionId)!()).toBe('Ticket ended; new work needs a new authorized ticket')
-  expect(restricts.get(runtime.masterId)).toEqual([{ allow: ['skill', 'bash', 'read', 'read_image', 'job_output', 'job_list', 'job_kill'] }])
+  expect(restricts.get(runtime.masterId)).toEqual([{ allow: [
+    'skill', 'bash', 'read', 'read_image', 'job_output', 'job_list', 'job_kill', ...JEV_JUDGMENT_TOOLS,
+  ] }])
   // A worker keeps only the profile's work tools: none that ask a person, change the profile, schedule or start work outside
   // the worker slots, reach other Sessions or edit documents, whenever they were registered.
   expect(restricts.get(sessionId)).toEqual([{ allow: [
@@ -1573,7 +1575,11 @@ it('refuses an ended ticket\'s worker its tools, and restricts the main Session 
   const masterAllow = (restricts.get(runtime.masterId)![0] as { allow: string[] }).allow
   expect(workerAllow).not.toContain('mcp__supabase__execute_sql')
   expect(workerAllow).not.toContain('mcp__onepassword__get_item')
-  expect(masterAllow).not.toContain('mcp__jev__jev_gate')
+  expect(masterAllow).toContain('mcp__jev__jev_gate')
+  expect(masterAllow).toContain('mcp__jev__jev_classify')
+  expect(masterAllow).not.toContain('mcp__jev_browser__jev_navigate')
+  expect(masterAllow).not.toContain('mcp__supabase__execute_sql')
+  expect(masterAllow).not.toContain('mcp__onepassword__get_item')
 })
 
 it('gives an explicit ticket\'s worker a prompt without the limits of an inferred Mandate', async () => {
