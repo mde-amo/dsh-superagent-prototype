@@ -1,0 +1,19 @@
+# Official DSH overlay: provider-owned, finite step-boundary retry.
+# Never retry tool executions or repair provider-generated JSON by guessing.
+# DeepSeek default retryable codes plus MALFORMED_RESPONSE; 2 attempts after failure.
+- id: llm-deepseek
+  config:
+    retryPolicy:
+      mode: normal
+      maxRetries: 2
+      retryableCodes:
+        - EMPTY_RESPONSE
+        - RATE_LIMIT
+        - SERVER
+        - TIMEOUT
+        - TRANSPORT
+        - MALFORMED_RESPONSE
+      backoff:
+        initialDelayMs: 500
+        maxDelayMs: 2000
+        jitterRatio: 0.1
