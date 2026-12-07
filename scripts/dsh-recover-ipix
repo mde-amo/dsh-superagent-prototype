@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# Crash-only recovery for the iPix Superagent on 3084.
+# Starts the service only when no service process exists and the port is free,
+# and respects an intentional stop. Never restarts a healthy or degraded-but-
+# running service; a crash is the only condition it acts on.
+set -u
+export DSH_HOME=/home/sk/.dsh-020-clean
+checkout=/home/sk/src/dsh-superagent
+profile=ipix-superagent
+url=http://127.0.0.1:3084
+log=/home/sk/.dsh-020-clean/logs/recovery.log
+notify=/home/sk/.local/bin/dsh-notify
+
+status=$("$checkout/scripts/dsh-superagent" --profile "$profile" --url "$url" status 2>&1)
+code=$?
+if [ "$code" -eq 0 ]; then
+  exit 0
+fi
+case "$code" in
+  2|3)
+    printf '%s %s degraded (exit %s); not restarting: %s\n' "$(date -Is)" "$profile" "$code" "$status" >> "$log"
+    "$notify" "$profile is degraded (exit $code); run dsh-doctor" || true
+    exit 0
+    ;;
+esac
+pids=$(printf '%s' "$status" | python3 -c 'import json,sys
+try:
+  print(",".join(str(v) for v in json.load(sys.stdin).get("pids", [])))
+except Exception:
+  print("")' 2>/dev/null)
+if [ -n "$pids" ]; then
+  printf '%s %s process exists (%s) but does not answer; not restarting\n' "$(date -Is)" "$profile" "$pids" >> "$log"
+  exit 0
+fi
+if ss -H -ltn '( sport = :3084 )' 2>/dev/null | grep -q .; then
+  printf '%s port 3084 is held without a recognized process; not starting\n' "$(date -Is)" >> "$log"
+  "$notify" "Port 3084 is held by an unknown process; manual check needed" || true
+  exit 0
+fi
+printf '%s %s is absent and the port is free; starting\n' "$(date -Is)" "$profile" >> "$log"
+"$checkout/scripts/dsh-superagent" --profile "$profile" --url "$url" start >> "$log" 2>&1
+started=$?
+if [ "$started" -ne 0 ]; then
+  "$notify" "$profile crash recovery failed (exit $started)" || true
+fi
+exit "$started"

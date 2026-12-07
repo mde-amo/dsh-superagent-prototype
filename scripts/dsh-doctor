@@ -1,0 +1,258 @@
+#!/usr/bin/env python3
+"""Read-only health report for the two Superagent profiles, as JSON.
+
+Checks versions, services, runtime settings, MCP wiring, credentials, GitHub
+access, backups, timers, recovery, retention, disk and restart debt. It never
+starts, stops or writes anything except its own report file when asked.
+Exit 0 when no check fails, 1 otherwise.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import sqlite3
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+HOME = Path("/home/sk/.dsh-020-clean")
+REPO = Path("/home/sk/src/dsh-superagent")
+PROFILES = {
+    "superagent": {"port": 3082, "repo": "amoai-tech/mdeai"},
+    "ipix-superagent": {"port": 3084, "repo": "amoai-tech/ipixai"},
+}
+REQUIRED_MCP = ["linear", "jev", "railway", "context7", "firecrawl"]
+REQUIRED_ENV = ["LINEAR_API_KEY", "JEV_API_KEY", "CONTEXT7_API_KEY"]
+checks: list[dict] = []
+
+
+def add(name: str, status: str, detail: str, **extra) -> None:
+    checks.append({"check": name, "status": status, "detail": detail, **extra})
+
+
+def run(argv: list[str], timeout: int = 15, env: dict | None = None) -> subprocess.CompletedProcess:
+    return subprocess.run(argv, capture_output=True, text=True, timeout=timeout, env=env)
+
+
+def http_health(port: int) -> dict | None:
+    request = urllib.request.Request(f"http://127.0.0.1:{port}/orchestrator/health",
+                                     headers={"x-orchestrator-request": "1"})
+    try:
+        with urllib.request.urlopen(request, timeout=5) as response:
+            return json.load(response)
+    except (urllib.error.URLError, ValueError, OSError):
+        return None
+
+
+def settings_for(profile: str) -> dict | None:
+    database = HOME / "state" / profile / "orchestrator.sqlite"
+    if not database.exists():
+        return None
+    connection = sqlite3.connect(f"file:{database}?mode=ro", uri=True, timeout=10)
+    try:
+        rows = connection.execute("select key, value from kv where key like 'settings-version:%'").fetchall()
+    finally:
+        connection.close()
+    parsed = [(int(key.split(":")[1]), json.loads(value)) for key, value in rows]
+    return max(parsed, key=lambda item: item[0])[1].get("settings") if parsed else None
+
+
+def process_of(profile: str) -> int | None:
+    result = run(["ps", "-eo", "pid=,args="])
+    for line in result.stdout.splitlines():
+        pid, _, args = line.strip().partition(" ")
+        if "node" in args and "/dsh" in args and f"--profile {profile}" in args and "scripts/dsh-superagent" not in args:
+            return int(pid)
+    return None
+
+
+def count_worktrees(profile: str) -> tuple[int, int, list[str]]:
+    work = HOME / "state" / profile / "work"
+    if not work.is_dir():
+        return 0, 0, []
+    total = 0
+    dirty: list[str] = []
+    for directory in work.iterdir():
+        if not directory.is_dir():
+            continue
+        total += 1
+        status = run(["git", "-C", str(directory), "status", "--porcelain"], timeout=20)
+        if status.returncode == 0 and status.stdout.strip():
+            dirty.append(directory.name)
+    return total, 0, dirty
+
+
+def main() -> int:
+    # Versions and checkout.
+    package = json.loads((HOME / "cli-alpha4" / "package.json").read_text())
+    dsh_version = package["dependencies"]["@deepseek-ai/dsh"]
+    add("harness.version", "pass", f"DSH {dsh_version}")
+    branch = run(["git", "-C", str(REPO), "branch", "--show-current"]).stdout.strip()
+    head = run(["git", "-C", str(REPO), "rev-parse", "--short", "HEAD"]).stdout.strip()
+    dirty = run(["git", "-C", str(REPO), "status", "--porcelain"]).stdout.strip()
+    add("checkout", "warn" if dirty else "pass", f"{branch}@{head}" + (" with uncommitted changes" if dirty else ""))
+    node_version = run(["node", "--version"]).stdout.strip() or "unknown"
+    add("doctor.runtime", "pass", f"python {sys.version.split()[0]}, node {node_version}")
+
+    for profile, info in PROFILES.items():
+        pid = process_of(profile)
+        health = http_health(info["port"])
+        if pid and health:
+            bad = [name for name, value in health.get("health", {}).items() if value.get("state") not in ("ready", "starting")]
+            add(f"{profile}.service", "pass" if not bad else "fail",
+                f"pid {pid} port {info['port']} " + ("health ready" if not bad else f"unhealthy: {', '.join(bad)}"))
+        elif pid:
+            add(f"{profile}.service", "warn", f"pid {pid} but health route did not answer")
+        else:
+            add(f"{profile}.service", "fail", f"no process for {profile}")
+
+        settings = settings_for(profile)
+        if settings:
+            executor = settings["executor"]
+            eval_block = settings["eval"]
+            rules = [rule["id"] for rule in settings["policy"]["rules"] if rule["enabled"]]
+            model = executor.get("model") or {"model": "profile default"}
+            add(f"{profile}.models", "pass",
+                f"eval {eval_block['mode']}/{eval_block.get('model', {}).get('reasoningEffort')} "
+                f"executor {model.get('model')}/{model.get('reasoningEffort')} "
+                f"rules {len(rules)} ({','.join(rules) or 'none'})")
+            add(f"{profile}.directory", "pass" if executor.get("directory") else "warn",
+                executor.get("directory") or "empty (defaults to <stateDir>/work)")
+            if "maxTaskMinutes" in executor:
+                add(f"{profile}.budgets", "pass",
+                    f"time {executor['maxTaskMinutes']} min, tokens {executor['maxTaskTokens']} (0 = off)")
+            else:
+                add(f"{profile}.budgets", "warn", "budget fields not active in the running process (restart pending)")
+            try:
+                connection = sqlite3.connect(f"file:{HOME / 'state' / profile / 'orchestrator.sqlite'}?mode=ro", uri=True)
+                rows = connection.execute("select key, value from kv where key like 'prompt-version:%'").fetchall()
+                connection.close()
+                latest = max(rows, key=lambda row: int(row[0].split(":")[1])) if rows else None
+                skills = json.loads(latest[1]).get("config", {}).get("skills", {}) if latest else {}
+                add(f"{profile}.playbook", "pass" if "review-only" in skills else "warn",
+                    "review-only playbook present" if "review-only" in skills else "no review-only playbook")
+            except (sqlite3.Error, ValueError) as error:
+                add(f"{profile}.playbook", "warn", f"unreadable: {error}")
+        else:
+            add(f"{profile}.settings", "fail", "settings snapshot unreadable")
+
+        # MCP wiring: names come from the profile patch, shared layer and on-demand overlay.
+        patches = [HOME / "profiles" / profile / "cordis.patch.yml", REPO / "config/shared-mcp.patch.yml"]
+        if profile == "ipix-superagent":
+            patches += [HOME / "profiles" / profile / "mcp-on-demand.patch.yml"]
+        names: list[str] = []
+        for patch in patches:
+            if patch.exists():
+                names += re.findall(r"serverName:\s*([a-z0-9_-]+)", patch.read_text())
+        unique = sorted(set(names))
+        missing = [name for name in REQUIRED_MCP if name not in unique]
+        supa = sorted(name for name in unique if name.startswith("supabase"))
+        expected_supa = 2
+        add(f"{profile}.mcp", "fail" if missing else "pass",
+            f"{len(unique)} servers; missing {missing or 'none'}")
+        add(f"{profile}.mcp.supabase", "pass" if len(supa) == expected_supa else "warn",
+            f"{supa}" + ("" if len(supa) == expected_supa else f" (expected {expected_supa} connections)"))
+        ondemand = (HOME / "profiles" / profile / "mcp-on-demand.patch.yml").read_text() if (
+            HOME / "profiles" / profile / "mcp-on-demand.patch.yml").exists() else ""
+        add(f"{profile}.mcp.on-demand", "pass" if "toolLoading: on-demand" in ondemand else "warn",
+            "enabled" if "toolLoading: on-demand" in ondemand else "not configured")
+
+        total, _, dirty_dirs = count_worktrees(profile)
+        add(f"{profile}.worktrees", "warn" if dirty_dirs else "pass",
+            f"{total} ticket workspaces" + (f", dirty: {', '.join(dirty_dirs[:3])}" if dirty_dirs else ""))
+
+    # Restart debt: built code newer than the running process.
+    lib = REPO / "lib/index.js"
+    for profile, info in PROFILES.items():
+        pid = process_of(profile)
+        if pid and lib.exists():
+            started = float(run(["ps", "-o", "etimes=", "-p", str(pid)]).stdout.strip() or 0)
+            age = time.time() - lib.stat().st_mtime
+            add(f"{profile}.restart", "warn" if age < started else "pass",
+                "checkout build is newer than the running process; restart pending" if age < started else "running build is current")
+
+    # Credentials and GitHub access.
+    env_file = HOME / "service.env"
+    if env_file.exists():
+        mode = oct(env_file.stat().st_mode & 0o777)
+        present = [line.split("=", 1)[0] for line in env_file.read_text().splitlines() if "=" in line]
+        missing = [key for key in REQUIRED_ENV if key not in present]
+        add("credentials.env", "pass" if mode == "0o600" and not missing else "fail",
+            f"{env_file} mode {mode}, {len(present)} keys" + (f", missing {missing}" if missing else ""))
+    else:
+        add("credentials.env", "fail", "service.env missing")
+    gh = run(["gh", "auth", "status"])
+    scopes = re.search(r"Token scopes: (.+)", gh.stdout + gh.stderr)
+    add("github.auth", "pass" if gh.returncode == 0 else "fail",
+        f"scopes {scopes.group(1) if scopes else 'unknown'}")
+    for profile, info in PROFILES.items():
+        repo_check = run(["gh", "api", f"repos/{info['repo']}", "--jq", ".permissions.push"])
+        add(f"{profile}.repo", "pass" if repo_check.stdout.strip() == "true" else "warn",
+            f"{info['repo']} push={repo_check.stdout.strip() or 'unknown'}")
+
+    # Backups.
+    backups = HOME / "backups" / "db"
+    for profile in PROFILES:
+        files = sorted(backups.glob(f"{profile}-*.sqlite"), key=lambda path: path.stat().st_mtime)
+        if not files:
+            add(f"{profile}.backup", "fail", "no snapshot")
+            continue
+        latest = files[-1]
+        age_h = (time.time() - latest.stat().st_mtime) / 3600
+        try:
+            connection = sqlite3.connect(f"file:{latest}?mode=ro", uri=True)
+            integrity = connection.execute("PRAGMA quick_check").fetchone()[0]
+            connection.close()
+        except sqlite3.Error as error:
+            integrity = f"error {error}"
+        status = "pass" if integrity == "ok" and age_h < 36 else "warn"
+        add(f"{profile}.backup", status, f"{latest.name} {latest.stat().st_size // 1_000_000} MB, {age_h:.1f}h old, {integrity}")
+
+    # Timers and retention.
+    for unit in ["dsh-superagent-health.timer", "dsh-superagent-health-ipix.timer",
+                 "dsh-retention.timer", "dsh-recover-ipix.timer"]:
+        state = run(["systemctl", "--user", "is-active", unit]).stdout.strip()
+        add(f"timer.{unit}", "pass" if state in ("active", "waiting") else "warn", state or "inactive")
+    retention_log = HOME / "logs" / "retention.log"
+    add("retention.last", "pass" if retention_log.exists() else "warn",
+        retention_log.read_text().splitlines()[-1] if retention_log.exists() and retention_log.read_text().strip() else "no run yet")
+
+    # Disk.
+    usage = shutil.disk_usage(HOME)
+    free_pct = usage.free / usage.total * 100
+    free_gb = usage.free // 2**30
+    add("disk", "pass" if free_gb >= 20 else "warn", f"{free_gb} GB free ({free_pct:.0f}%)")
+
+    # Native sandbox reality check.
+    add("sandbox.read-isolation", "warn",
+        "native bwrap binds / read-only; workers share the service UID, so they can read ~/.dsh secrets")
+    add("sandbox.write", "warn",
+        "worker preset sets danger-full-access; switch to workspace-write to confine writes")
+
+    failed = [check for check in checks if check["status"] == "fail"]
+    warnings = [check for check in checks if check["status"] == "warn"]
+    report = {"generatedAt": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "ok": not failed,
+              "summary": {"fail": len(failed), "warn": len(warnings), "pass": len(checks) - len(failed) - len(warnings)},
+              "checks": checks}
+    text = json.dumps(report, indent=2)
+    if "--json" in sys.argv:
+        print(text)
+    else:
+        for check in checks:
+            print(f"[{check['status'].upper():4}] {check['check']}: {check['detail']}")
+        print(f"\n{report['summary']['pass']} pass, {report['summary']['warn']} warn, {report['summary']['fail']} fail")
+    if "--save" in sys.argv:
+        out = HOME / "diagnostics" / f"doctor-{time.strftime('%Y%m%d-%H%M%S')}.json"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(text)
+        print(f"saved {out}", file=sys.stderr)
+    return 0 if not failed else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

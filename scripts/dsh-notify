@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Local-first failure notifier. Always appends to a log and the journal; uses
+# notify-send when a session bus is available; POSTs to DSH_NOTIFY_WEBHOOK when set.
+set -u
+message=${*:-"DSH notification"}
+stamp=$(date -Is)
+log=/home/sk/.dsh-020-clean/logs/notifications.log
+mkdir -p "$(dirname "$log")"
+printf '%s %s\n' "$stamp" "$message" >> "$log"
+logger -t dsh-notify -- "$message" 2>/dev/null || true
+if [ -n "${DSH_NOTIFY_WEBHOOK:-}" ]; then
+  curl -fsS --max-time 10 -H 'content-type: application/json' \
+    --data "$(printf '{"text":%s}' "$(printf '%s' "$message" | python3 -c 'import json,sys; print(json.dumps(sys.stdin.read()))')")" \
+    "$DSH_NOTIFY_WEBHOOK" >/dev/null 2>&1 || printf '%s webhook delivery failed\n' "$stamp" >> "$log"
+fi
+if command -v notify-send >/dev/null 2>&1 && [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
+  notify-send --app-name="DSH" "DSH Superagent" "$message" >/dev/null 2>&1 || true
+fi
+exit 0

@@ -1,0 +1,263 @@
+#!/usr/bin/env python3
+"""Daily retention for the Superagent state trees, with hard safety guards.
+
+- Snapshot each orchestrator.sqlite with VACUUM INTO and verify the snapshot
+  with PRAGMA quick_check; keep the newest 7.
+- Strip regenerable build artifacts (node_modules, .next, coverage, .turbo)
+  from Ticket workspaces older than 7 days that are not running.
+- Remove a Ticket workspace only when it is older than 30 days, its Ticket is
+  ended, no assignment is running/pending, the worktree is clean, the branch is
+  merged into the remote default branch, and no git lock is present.
+- --dry-run prints decisions without changing anything.
+- --restore-test restores the newest snapshots into a temporary directory,
+  checks integrity and compares row counts with the live databases.
+
+Never touches sessions, credentials or the live databases beyond reading them.
+"""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+HOME = Path("/home/sk/.dsh-020-clean")
+BACKUPS = HOME / "backups" / "db"
+LOG = HOME / "logs" / "retention.log"
+STATES = {
+    "superagent": (HOME / "state/superagent", "/home/sk/src/mdeai"),
+    "ipix-superagent": (HOME / "state/ipix-superagent", "/home/sk/ipixai"),
+}
+KEEP_BACKUPS = 7
+PRUNE_AGE = 30 * 86_400
+STRIP_AGE = 7 * 86_400
+STRIP = ("node_modules", ".next", "coverage", ".turbo")
+DRY = "--dry-run" in sys.argv
+EXPLAIN = "--explain" in sys.argv
+STRIP_NOW = "--strip-now" in sys.argv
+
+
+def log(message: str) -> None:
+    line = f"{time.strftime('%Y-%m-%dT%H:%M:%S%z')} {message}"
+    if DRY:
+        print(line)
+        return
+    LOG.parent.mkdir(parents=True, exist_ok=True)
+    with LOG.open("a") as handle:
+        handle.write(line + "\n")
+
+
+def backup(name: str, state: Path) -> bool:
+    database = state / "orchestrator.sqlite"
+    if not database.exists():
+        log(f"backup skipped {name}: no database")
+        return True
+    if DRY:
+        log(f"backup would snapshot {name}")
+        return True
+    BACKUPS.mkdir(parents=True, exist_ok=True)
+    target = BACKUPS / f"{name}-{time.strftime('%Y%m%d')}.sqlite"
+    target.unlink(missing_ok=True)
+    connection = sqlite3.connect(database, timeout=30)
+    try:
+        connection.execute("VACUUM INTO ?", (str(target),))
+    finally:
+        connection.close()
+    os.chmod(target, 0o600)
+    try:
+        check = sqlite3.connect(f"file:{target}?mode=ro", uri=True)
+        integrity = check.execute("PRAGMA quick_check").fetchone()[0]
+        check.close()
+    except sqlite3.Error as error:
+        integrity = str(error)
+    if integrity != "ok":
+        target.unlink(missing_ok=True)
+        log(f"backup FAILED {name}: integrity {integrity}")
+        return False
+    log(f"backup {name} -> {target.name} ({target.stat().st_size} bytes, {integrity})")
+    snapshots = sorted(BACKUPS.glob(f"{name}-*.sqlite"), key=lambda path: path.stat().st_mtime)
+    for old in snapshots[:-KEEP_BACKUPS]:
+        old.unlink(missing_ok=True)
+        log(f"backup removed {old.name}")
+    return True
+
+
+def tickets(state: Path) -> dict[str, dict]:
+    database = state / "orchestrator.sqlite"
+    if not database.exists():
+        return {}
+    connection = sqlite3.connect(f"file:{database}?mode=ro", uri=True, timeout=30)
+    try:
+        rows = connection.execute("select value from ticket").fetchall()
+    finally:
+        connection.close()
+    found = {}
+    for (value,) in rows:
+        try:
+            ticket = json.loads(value)
+            found[ticket.get("id", "")] = ticket
+        except ValueError:
+            continue
+    return found
+
+
+def active(ticket: dict | None) -> bool:
+    if not ticket:
+        return False
+    return any(item.get("state") in ("running", "pending") for item in ticket.get("assignments", []))
+
+
+def default_branch(clone: str) -> str | None:
+    result = subprocess.run(["git", "-C", clone, "symbolic-ref", "--short", "refs/remotes/origin/HEAD"],
+                            capture_output=True, text=True)
+    if result.returncode == 0 and result.stdout.strip():
+        return result.stdout.strip()
+    for candidate in ("origin/main", "origin/master"):
+        probe = subprocess.run(["git", "-C", clone, "rev-parse", "--verify", candidate], capture_output=True)
+        if probe.returncode == 0:
+            return candidate
+    return None
+
+
+def merged(clone: str, directory: Path) -> bool:
+    branch = subprocess.run(["git", "-C", str(directory), "branch", "--show-current"],
+                            capture_output=True, text=True).stdout.strip()
+    if not branch:
+        return False
+    base = default_branch(clone)
+    if not base:
+        return False
+    ahead = subprocess.run(["git", "-C", clone, "rev-list", "--count", f"{base}..{branch}"],
+                           capture_output=True, text=True)
+    return ahead.returncode == 0 and ahead.stdout.strip() == "0"
+
+
+def locked(directory: Path) -> bool:
+    gitdir = subprocess.run(["git", "-C", str(directory), "rev-parse", "--git-dir"],
+                            capture_output=True, text=True)
+    if gitdir.returncode != 0:
+        return False
+    path = Path(gitdir.stdout.strip())
+    if not path.is_absolute():
+        path = directory / path
+    return any((path / name).exists() for name in ("index.lock", "MERGE_HEAD", "rebase-merge", "rebase-apply", "CHERRY_PICK_HEAD"))
+
+
+def strip_artifacts(name: str, directory: Path, age: float) -> None:
+    freed = 0
+    for artifact in STRIP:
+        target = directory / artifact
+        if not target.exists():
+            continue
+        size = sum(path.stat().st_size for path in target.rglob("*") if path.is_file()) if not target.is_symlink() else 0
+        if DRY:
+            log(f"strip would remove {name}/{directory.name}/{artifact} ({size // 1_000_000} MB)")
+            continue
+        if target.is_symlink():
+            target.unlink()
+        else:
+            shutil.rmtree(target, ignore_errors=True)
+        freed += size
+    if freed:
+        log(f"stripped {name}/{directory.name}: freed {freed // 1_000_000} MB")
+
+
+def prune(name: str, state: Path, clone: str) -> None:
+    work = state / "work"
+    if not work.is_dir():
+        return
+    known = tickets(state)
+    now = time.time()
+    for directory in sorted(work.iterdir()):
+        if not directory.is_dir():
+            continue
+        age = now - directory.stat().st_mtime
+        ticket_id = directory.name[-32:]
+        ticket = known.get(ticket_id)
+        if active(ticket):
+            if EXPLAIN:
+                log(f"keep active workspace {name}/{directory.name}")
+            continue
+        if STRIP_NOW:
+            strip_artifacts(name, directory, age)
+            if EXPLAIN:
+                log(f"strip-now checked {name}/{directory.name}")
+        if age < STRIP_AGE:
+            continue
+        if age >= PRUNE_AGE:
+            if ticket and ticket.get("state") != "ended":
+                log(f"keep open ticket {name}/{directory.name}")
+                continue
+            if not ticket:
+                if EXPLAIN:
+                    log(f"keep unknown workspace {name}/{directory.name}")
+                continue
+            status = subprocess.run(["git", "-C", str(directory), "status", "--porcelain"],
+                                    capture_output=True, text=True)
+            if status.returncode != 0 or status.stdout.strip():
+                if EXPLAIN:
+                    log(f"keep dirty workspace {name}/{directory.name}")
+                continue
+            if locked(directory):
+                if EXPLAIN:
+                    log(f"keep locked workspace {name}/{directory.name}")
+                continue
+            if not merged(clone, directory):
+                if EXPLAIN:
+                    log(f"keep unmerged workspace {name}/{directory.name}")
+                continue
+            if DRY:
+                log(f"prune would remove {name}/{directory.name}")
+                continue
+            removed = subprocess.run(["git", "-C", clone, "worktree", "remove", "--force", str(directory)],
+                                     capture_output=True, text=True)
+            log(f"prune {name}/{directory.name} ({int(age // 86400)}d): {removed.stderr.strip() or 'ok'}")
+            continue
+        strip_artifacts(name, directory, age)
+
+
+def restore_test() -> int:
+    ok = True
+    with tempfile.TemporaryDirectory(prefix="dsh-restore-") as temporary:
+        for name, (state, _) in STATES.items():
+            snapshots = sorted(BACKUPS.glob(f"{name}-*.sqlite"), key=lambda path: path.stat().st_mtime)
+            if not snapshots:
+                print(json.dumps({"profile": name, "ok": False, "error": "no snapshot"}))
+                ok = False
+                continue
+            copy = Path(temporary) / snapshots[-1].name
+            shutil.copy2(snapshots[-1], copy)
+            check = sqlite3.connect(f"file:{copy}?mode=ro", uri=True)
+            integrity = check.execute("PRAGMA quick_check").fetchone()[0]
+            restored = {}
+            for table in ("kv", "ticket", "trigger", "decision", "outbox"):
+                restored[table] = check.execute(f"select count(*) from {table}").fetchone()[0]
+            check.close()
+            live = sqlite3.connect(f"file:{state / 'orchestrator.sqlite'}?mode=ro", uri=True)
+            live_counts = {table: live.execute(f"select count(*) from {table}").fetchone()[0]
+                           for table in ("kv", "ticket", "trigger", "decision", "outbox")}
+            live.close()
+            same = all(restored[table] >= live_counts[table] for table in live_counts)
+            print(json.dumps({"profile": name, "snapshot": copy.name, "integrity": integrity,
+                              "restored": restored, "live": live_counts, "ok": integrity == "ok" and same}))
+            ok = ok and integrity == "ok" and same
+    return 0 if ok else 1
+
+
+def main() -> int:
+    if "--restore-test" in sys.argv:
+        return restore_test()
+    ok = True
+    for name, (state, clone) in STATES.items():
+        ok = backup(name, state) and ok
+        prune(name, state, clone)
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
