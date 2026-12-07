@@ -167,7 +167,8 @@ beforeEach(async () => {
       const preset = {}
       const inherited = ['bash', 'read', 'read_image', 'skill', 'job_output', 'job_list', 'job_kill', 'grep', 'web_search',
         'ask_user_question', 'plugin_manager', 'schedule_create', 'create_goal', 'session_create', 'session_send_message', 'feishu_doc_edit',
-        ...JEV_WORK_TOOLS, 'mcp__supabase__execute_sql', 'mcp__onepassword__get_item']
+        ...JEV_WORK_TOOLS, 'mcp__supabase__execute_sql', 'mcp__onepassword__get_item',
+        ...['linear','railway','firecrawl','supabase','supabase_ipix_open','context7','copilotkit','mastra_docs'].map(name => 'mcp__' + name + '__load_tools')]
       const sessionTools = new Map<string, RegisteredTool>()
       tools.set(sessionId, sessionTools)
       agentCtx.reflect.provide('tools', { register: (tool: RegisteredTool) => { sessionTools.set(tool.name,
@@ -1580,6 +1581,27 @@ it('refuses an ended ticket\'s worker its tools, and restricts the main Session 
   expect(masterAllow).not.toContain('mcp__jev_browser__jev_navigate')
   expect(masterAllow).not.toContain('mcp__supabase__execute_sql')
   expect(masterAllow).not.toContain('mcp__onepassword__get_item')
+})
+
+it('blocks on-demand MCP loaders and dynamically loaded external tools for worker and router roles', async () => {
+  const { sessionId } = await acceptedTicket()
+  const workerAllow = (restricts.get(sessionId)![0] as { allow: string[] }).allow
+  const routerAllow = (restricts.get(runtime.masterId)![0] as { allow: string[] }).allow
+  const servers = ['linear','railway','firecrawl','supabase','supabase_ipix_open','context7','copilotkit','mastra_docs']
+  for (const server of servers) {
+    const loader = 'mcp__' + server + '__load_tools'
+    expect(workerAllow).not.toContain(loader)
+    expect(routerAllow).not.toContain(loader)
+    for (const name of [loader, 'mcp__' + server + '__loaded_tool']) {
+      for (const id of [sessionId, runtime.masterId]) {
+        expect(guards.get(id)!({ name, arguments: {} })).toBe('External MCP tool is not authorized for this Superagent role')
+      }
+    }
+  }
+  expect(guards.get(sessionId)!({ name: 'mcp__jev__jev_verify', arguments: {} })).toBeUndefined()
+  expect(guards.get(sessionId)!({ name: 'mcp__jev_browser__jev_navigate', arguments: {} })).toBeUndefined()
+  expect(guards.get(sessionId)!({ name: 'mcp__playwright-mcp__browser_navigate', arguments: {} })).toBeUndefined()
+  expect(guards.get(runtime.masterId)!({ name: 'mcp__jev_browser__jev_navigate', arguments: {} })).toBe('External MCP tool is not authorized for this Superagent role')
 })
 
 it('gives an explicit ticket\'s worker a prompt without the limits of an inferred Mandate', async () => {

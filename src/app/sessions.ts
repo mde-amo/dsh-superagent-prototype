@@ -68,6 +68,16 @@ export const JEV_JUDGMENT_TOOLS = [
 ] as const
 export const JEV_WORK_TOOLS = [...JEV_JUDGMENT_TOOLS, 'mcp__jev_browser__jev_navigate'] as const
 
+/** Restrict dynamically registered external MCP tools too: inherited-tool masks do not cover agent-local registrations.
+ * Native browser providers own their per-session tools; this guard adds no tool access.
+ * Shell/CLI access remains governed by the existing execution environment, not by this MCP guard.
+ */
+function profileMcpDenial(name: string | undefined, allowed: readonly string[]): string | undefined {
+  if (!name?.startsWith('mcp__') || allowed.includes(name)
+    || name.startsWith('mcp__playwright-mcp__') || name.startsWith('mcp__chrome-devtools-mcp__')) return undefined
+  return 'External MCP tool is not authorized for this Superagent role'
+}
+
 const WORK_TOOLS = ['read', 'write', 'edit', 'read_image', 'glob', 'grep', 'bash', 'pwsh', 'job_output', 'job_list', 'job_kill', 'web_search',
   'web_fetch', 'skill', 'todo_write', 'subagent', 'list_subagent_models', 'send_message', 'list_agents', 'interrupt_agent']
 /** What the main Session is told when it would wait: what it waits for comes to it, and a waiting step holds back the next. */
@@ -277,7 +287,7 @@ export class Sessions {
       binding.disposers.push(agent.ctx.tools.restrict({ allow: [
         'skill', 'bash', 'read', 'read_image', 'job_output', 'job_list', 'job_kill', ...availableJev,
       ] }),
-        agent.ctx.tools.guard(execution => noWait(execution, () => this.routed(agent))))
+        agent.ctx.tools.guard(execution => profileMcpDenial(execution.name, JEV_JUDGMENT_TOOLS) ?? noWait(execution, () => this.routed(agent))))
     } else {
       // An Executor Session keeps the profile's work tools it has, which DSH requires to be known; its own tools are not masked.
       binding.disposers.push(...this.workOnly(agent, ticket!.id))
@@ -306,9 +316,9 @@ export class Sessions {
     const store = this.host.store
     const parent = scopeParentOf(agent)
     const allow = [...WORK_TOOLS, ...JEV_WORK_TOOLS].filter(name => agent.ctx.tools.get(name, parent))
-    return [agent.ctx.tools.restrict({ allow }), agent.ctx.tools.guard(() => {
+    return [agent.ctx.tools.restrict({ allow }), agent.ctx.tools.guard(execution => {
       const current = store.tickets.get(ticketId)
-      return !current || !liveTicket(current) ? 'Ticket ended; new work needs a new authorized ticket' : undefined
+      return !current || !liveTicket(current) ? 'Ticket ended; new work needs a new authorized ticket' : profileMcpDenial(execution?.name, JEV_WORK_TOOLS)
     })]
   }
   /**
