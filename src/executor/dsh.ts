@@ -444,8 +444,15 @@ export class DshExecutor implements Executor {
   }
   /** Starts a worker turn's share of the time budget. */
   private resumeBudget(agent: Agent): void {
-    const entry = this.budgets.get(ticketOfSession(agent.id) ?? '')
-    if (!entry || entry.startedAt || !entry.remainingMs) return
+    const ticketId = ticketOfSession(agent.id) ?? ''
+    const entry = this.budgets.get(ticketId)
+    if (!entry || entry.startedAt) return
+    if (entry.maxSeconds && entry.remainingMs <= 0) {
+      entry.startedAt = Date.now()
+      this.timeBudgetExceeded(ticketId)
+      return
+    }
+    if (!entry.remainingMs) return
     entry.startedAt = Date.now()
     entry.timer = setTimeout(() => { this.timeBudgetExceeded(ticketOfSession(agent.id) ?? '') }, entry.remainingMs)
     this.timers.add(entry.timer)
@@ -469,7 +476,7 @@ export class DshExecutor implements Executor {
   private timeBudgetExceeded(ticketId: string): void {
     const entry = this.budgets.get(ticketId)
     const ticket = this.host.store.tickets.get(ticketId)
-    if (!entry || !ticket || !liveTicket(ticket) || runningAssignment(ticket)?.id !== entry.assignmentId) return
+    if (!entry || !entry.startedAt || !ticket || !liveTicket(ticket) || runningAssignment(ticket)?.id !== entry.assignmentId) return
     const minutes = Math.round(entry.maxSeconds / 60)
     this.clearBudget(ticketId)
     this.failed(ticketId, `Task time budget exceeded (${minutes} minutes of worker time).`)
