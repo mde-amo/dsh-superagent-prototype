@@ -23,7 +23,7 @@ from pathlib import Path
 HOME = Path("/home/sk/.dsh-020-clean")
 REPO = Path("/home/sk/src/dsh-superagent")
 PROFILES = {
-    "superagent": {"port": 3082, "repo": "amoai-tech/mdeai"},
+    "superagent": {"port": 3082, "repo": "amoai-tech/Open-mde"},
     "ipix-superagent": {"port": 3084, "repo": "amoai-tech/ipixai"},
 }
 REQUIRED_MCP = ["linear", "jev", "railway", "context7", "firecrawl"]
@@ -72,7 +72,7 @@ def process_of(profile: str) -> int | None:
 
 
 def count_worktrees(profile: str) -> tuple[int, int, list[str]]:
-    work = HOME / "state" / profile / "work"
+    work = Path("/home/sk/mde-open-wt") if profile == "superagent" else HOME / "state" / profile / "work"
     if not work.is_dir():
         return 0, 0, []
     total = 0
@@ -157,8 +157,10 @@ def main() -> int:
             f"{len(unique)} servers; missing {missing or 'none'}")
         add(f"{profile}.mcp.supabase", "pass" if len(supa) == expected_supa else "warn",
             f"{supa}" + ("" if len(supa) == expected_supa else f" (expected {expected_supa} connections)"))
-        ondemand = (HOME / "profiles" / profile / "mcp-on-demand.patch.yml").read_text() if (
-            HOME / "profiles" / profile / "mcp-on-demand.patch.yml").exists() else ""
+        ondemand_paths = [HOME / "profiles" / profile / "mcp-on-demand.patch.yml",
+                          HOME / "profiles" / profile / "cordis.patch.yml",
+                          REPO / "config/shared-mcp.patch.yml"]
+        ondemand = "\n".join(path.read_text() for path in ondemand_paths if path.exists())
         add(f"{profile}.mcp.on-demand", "pass" if "toolLoading: on-demand" in ondemand else "warn",
             "enabled" if "toolLoading: on-demand" in ondemand else "not configured")
 
