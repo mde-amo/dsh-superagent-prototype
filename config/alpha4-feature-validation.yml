@@ -5,6 +5,9 @@
     - id: worktree
       name: '@deepseek-ai/dsh-experimental-worktree'
       config:
+        # Automatic archive cleanup cannot prove a branch is merged. Retain
+        # every checkout and clean up with scripts/prune-worktrees.sh, which
+        # refuses dirty, active, detached and unmerged worktrees.
         retainOnArchive: true
     - id: tool-worktree
       name: '@deepseek-ai/dsh-experimental-tool-worktree'
