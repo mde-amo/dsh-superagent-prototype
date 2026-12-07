@@ -23,11 +23,16 @@ case "$code" in
     exit 0
     ;;
 esac
-pids=$(printf '%s' "$status" | python3 -c 'import json,sys
+read -r pids stopped <<< "$(printf '%s' "$status" | python3 -c 'import json,sys
 try:
-  print(",".join(str(v) for v in json.load(sys.stdin).get("pids", [])))
+  data = json.load(sys.stdin)
+  print(",".join(str(v) for v in data.get("pids", [])), 1 if data.get("manually_stopped") else 0)
 except Exception:
-  print("")' 2>/dev/null)
+  print("", 0)' 2>/dev/null)"
+if [ "$stopped" = "1" ]; then
+  printf '%s %s was stopped intentionally; not restarting\n' "$(date -Is)" "$profile" >> "$log"
+  exit 0
+fi
 if [ -n "$pids" ]; then
   printf '%s %s process exists (%s) but does not answer; not restarting\n' "$(date -Is)" "$profile" "$pids" >> "$log"
   exit 0
