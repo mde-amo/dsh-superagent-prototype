@@ -1,8 +1,9 @@
 # Shared MCP servers for the Superagent profiles (3082 MDE, 3084 iPix).
 # Both launchers pass this file with --patch so these servers stay identical;
 # profile patches keep only host-specific entries (Supabase project, Railway,
-# browser provider, 1Password, Google Maps). No secrets here: credentials
-# resolve through expandTemplates and the launch environment.
+# browser provider, 1Password, Google Maps). No secrets here: headers use
+# launch-environment values, and optional servers disable themselves when
+# their credential is absent.
 - insert:
     - id: mcp-jev-judgments
       name: '@deepseek-ai/dsh-mcp-client'
@@ -32,6 +33,7 @@
     - id: mcp-firecrawl-official
       name: '@deepseek-ai/dsh-mcp-client'
       config:
+        toolLoading: on-demand
         serverName: firecrawl
         transport: stdio
         command: /home/sk/.local/bin/dsh-firecrawl-mcp
@@ -45,6 +47,7 @@
     - id: mcp-copilotkit
       name: '@deepseek-ai/dsh-mcp-client'
       config:
+        toolLoading: on-demand
         serverName: copilotkit
         transport: streamable-http
         url: https://mcp.copilotkit.ai/mcp
@@ -58,6 +61,7 @@
     - id: mcp-context7
       name: '@deepseek-ai/dsh-mcp-client'
       config:
+        toolLoading: on-demand
         serverName: context7
         transport: stdio
         command: /home/sk/.local/share/mde-vercel-mcp/node_modules/.bin/mcp-remote
@@ -75,7 +79,9 @@
 - insert:
     - id: mcp-linear
       name: '@deepseek-ai/dsh-mcp-client'
+      disabled: !!js "!process.env.LINEAR_API_KEY"
       config:
+        toolLoading: on-demand
         serverName: linear
         transport: streamable-http
         url: https://mcp.linear.app/mcp
