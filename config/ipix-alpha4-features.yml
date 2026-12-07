@@ -9,7 +9,7 @@
         concurrency: 2
 - id: worktree
   config:
-    retainOnArchive: true
+    retainOnArchive: false
 - id: experimental-inspector
   config:
     captureFetch: false

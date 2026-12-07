@@ -79,9 +79,11 @@
         serverName: linear
         transport: streamable-http
         url: https://mcp.linear.app/mcp
-        expandTemplates: true
+        # expandTemplates is unusable from a profile/--patch layer on 0.2.3-alpha.4:
+        # the MCP client sees no `credentials` service there (MCP_CREDENTIALS_UNAVAILABLE).
+        # The launchers source service.env and refuse to start without the key.
         headers:
-          Authorization: 'Bearer ${credential:LINEAR_API_KEY}'
+          Authorization: !!js '`Bearer ${process.env.LINEAR_API_KEY}`'
         startupTimeoutMs: 30000
         toolCallTimeoutMs: 30000
         failOnStartupError: false
