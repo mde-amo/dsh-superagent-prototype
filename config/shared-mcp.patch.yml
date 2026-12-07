@@ -1,0 +1,87 @@
+# Shared MCP servers for the Superagent profiles (3082 MDE, 3084 iPix).
+# Both launchers pass this file with --patch so these servers stay identical;
+# profile patches keep only host-specific entries (Supabase project, Railway,
+# browser provider, 1Password, Google Maps). No secrets here: credentials
+# resolve through expandTemplates and the launch environment.
+- insert:
+    - id: mcp-jev-judgments
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: jev
+        transport: stdio
+        command: /home/sk/.local/bin/dsh-jev-tool
+        args: ['jev']
+        startupTimeoutMs: 60000
+        toolCallTimeoutMs: 60000
+        failOnStartupError: false
+
+- insert:
+    - id: mcp-jev-browser
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: jev_browser
+        transport: stdio
+        command: /home/sk/.local/bin/dsh-jev-tool
+        args: ['browser']
+        startupTimeoutMs: 90000
+        toolCallTimeoutMs: 120000
+        failOnStartupError: false
+
+# Official hosted Firecrawl MCP (keyless free tier: search, scrape, parse).
+- insert:
+    - id: mcp-firecrawl-official
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: firecrawl
+        transport: stdio
+        command: /home/sk/.local/bin/dsh-firecrawl-mcp
+        args: []
+        startupTimeoutMs: 30000
+        toolCallTimeoutMs: 60000
+        failOnStartupError: false
+
+# CopilotKit documentation MCP, shared by both coding profiles.
+- insert:
+    - id: mcp-copilotkit
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: copilotkit
+        transport: streamable-http
+        url: https://mcp.copilotkit.ai/mcp
+        toolCallTimeoutMs: 60000
+        failOnStartupError: false
+
+# Context7 official remote MCP: real-time framework docs for DeepSeek.
+# The private credential file is reused, not copied to YAML. cwd is neutral so
+# both profiles run the same entry.
+- insert:
+    - id: mcp-context7
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: context7
+        transport: stdio
+        command: /home/sk/.local/share/mde-vercel-mcp/node_modules/.bin/mcp-remote
+        args:
+          - https://mcp.context7.com/mcp
+          - --transport
+          - http-only
+          - --header-file
+          - /home/sk/.config/opencode/mcp-headers/context7.headers
+        cwd: /home/sk
+        toolCallTimeoutMs: 30000
+        failOnStartupError: false
+
+# Official Linear MCP via native Streamable HTTP.
+- insert:
+    - id: mcp-linear
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: linear
+        transport: streamable-http
+        url: https://mcp.linear.app/mcp
+        expandTemplates: true
+        headers:
+          Authorization: 'Bearer ${credential:LINEAR_API_KEY}'
+        startupTimeoutMs: 30000
+        toolCallTimeoutMs: 30000
+        failOnStartupError: false
