@@ -34,6 +34,7 @@
       name: '@deepseek-ai/dsh-mcp-client'
       config:
         toolLoading: on-demand
+        catalogDescriptionMaxLength: 80
         serverName: firecrawl
         transport: stdio
         command: /home/sk/.local/bin/dsh-firecrawl-mcp
@@ -48,6 +49,7 @@
       name: '@deepseek-ai/dsh-mcp-client'
       config:
         toolLoading: on-demand
+        catalogDescriptionMaxLength: 80
         serverName: copilotkit
         transport: streamable-http
         url: https://mcp.copilotkit.ai/mcp
@@ -62,6 +64,7 @@
       name: '@deepseek-ai/dsh-mcp-client'
       config:
         toolLoading: on-demand
+        catalogDescriptionMaxLength: 80
         serverName: context7
         transport: stdio
         command: /home/sk/.local/share/mde-vercel-mcp/node_modules/.bin/mcp-remote
@@ -82,6 +85,7 @@
       disabled: !!js "!process.env.LINEAR_API_KEY"
       config:
         toolLoading: on-demand
+        catalogDescriptionMaxLength: 80
         serverName: linear
         transport: streamable-http
         url: https://mcp.linear.app/mcp
