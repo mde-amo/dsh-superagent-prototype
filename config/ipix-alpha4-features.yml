@@ -1,0 +1,15 @@
+- insert:
+    - id: client-ui-connectors
+      name: '@deepseek-ai/dsh-client-ui-connectors'
+    - id: session-auto-resume
+      name: '@deepseek-ai/dsh-session-auto-resume'
+      config:
+        policy: ask
+        unsettledPolicy: ask
+        concurrency: 2
+- id: worktree
+  config:
+    retainOnArchive: true
+- id: experimental-inspector
+  config:
+    captureFetch: false

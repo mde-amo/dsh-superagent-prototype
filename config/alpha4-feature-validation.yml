@@ -1,0 +1,34 @@
+# Isolated alpha.4 feature validation. No credential configuration.
+- insert:
+    - id: client-ui-connectors
+      name: '@deepseek-ai/dsh-client-ui-connectors'
+    - id: worktree
+      name: '@deepseek-ai/dsh-experimental-worktree'
+      config:
+        retainOnArchive: true
+    - id: tool-worktree
+      name: '@deepseek-ai/dsh-experimental-tool-worktree'
+    - id: forge
+      name: '@deepseek-ai/dsh-experimental-forge'
+    - id: forge-github
+      name: '@deepseek-ai/dsh-experimental-forge-github'
+    - id: forge-gitlab
+      name: '@deepseek-ai/dsh-forge-gitlab'
+    - id: forge-session
+      name: '@deepseek-ai/dsh-experimental-forge-session'
+    - id: forge-panel
+      name: '@deepseek-ai/dsh-experimental-client-ui-forge'
+    - id: session-auto-resume
+      name: '@deepseek-ai/dsh-session-auto-resume'
+      config:
+        policy: ask
+        unsettledPolicy: ask
+        concurrency: 2
+    - id: client-ui-stats
+      name: '@deepseek-ai/dsh-experimental-client-ui-stats'
+    - id: session-inspector
+      name: '@deepseek-ai/dsh-experimental-session-inspector'
+- id: subagent
+  config:
+    maxDepth: 1
+    maxActiveSubagents: 4
